@@ -22,6 +22,9 @@
 
 #include "hud.h"
 #include "cl_util.h"
+void CS_Esp_Draw(void);
+void CS_Cheat_Init(void);
+void CS_Aim_Move(float frametime, usercmd_t* cmd);
 #include <string.h>
 #include <stdio.h>
 #include <assert.h>
@@ -422,7 +425,7 @@ void CHud :: Init( void )
 	// Spectator GUI is not need in singleplayer czeror
 	if( GetGameType() != GAME_CZERODS )
 		m_SpectatorGui.Init();
-
+	
 	m_Scoreboard.Init();
 
 	GetClientVoice()->Init( &g_VoiceStatusHelper );
@@ -432,7 +435,7 @@ void CHud :: Init( void )
 	//ServersInit();
 
 	gEngfuncs.Con_Printf( "%s: ^2CS16Client^7 ver. %s initialized.\n", __FUNCTION__, CVAR_GET_STRING( "cscl_ver" ) );
-
+    CS_Cheat_Init();
 	MsgFunc_ResetHUD(0, 0, NULL );
 }
 
