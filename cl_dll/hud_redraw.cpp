@@ -37,6 +37,7 @@ int grgLogoFrame[MAX_LOGO_FRAMES] =
 extern int g_iVisibleMouse;
 
 float HUD_GetFOV( void );
+void CS_Esp_Draw( void );
 
 // Think
 void CHud::Think(void)
@@ -158,6 +159,9 @@ int CHud :: Redraw( float flTime, int intermission )
 	}
 
 	g_accept_utf8 = !stricmp( cl_charset->string, "utf-8" );
+
+	// cs16 cheat: esp overlay, drawn last so it sits on top of the hud
+	CS_Esp_Draw();
 
 	return 1;
 }
