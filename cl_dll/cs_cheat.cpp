@@ -1,6 +1,7 @@
 // cs_cheat.cpp - client-side esp + aimbot for xash3d-fwgs cs16 cl_dll
-// WorldToScreen convention: pfnWorldToScreen returns nonzero when point is behind view,
-// otherwise outputs normalized screen coords -1..1 with Y up (flipped below).
+// projection is done locally (no pfnWorldToScreen in this sdk):
+// view basis from viewangles (quake convention, pitch down = positive),
+// horizontal fov from gHUD.m_iFOV, square pixels.
 #include "hud.h"
 #include "cl_util.h"
 #include "cvardef.h"
@@ -14,12 +15,11 @@
 extern cl_enginefunc_t gEngfuncs;
 extern extra_player_info_t g_PlayerExtraInfo[MAX_PLAYERS + 1];
 
-#define VIEW_OFS   17.0f
-#define HEAD_OFS   28.0f
-#define TOP_OFS    36.0f
-#define BOT_OFS   -36.0f
-#define DEG2RAD(x) ((x) * 3.14159265f / 180.0f)
-#define RAD2DEG(x) ((x) * 180.0f / 3.14159265f)
+#define CS_PI      3.14159265f
+#define CS_VIEW_OFS 17.0f
+#define CS_HEAD_OFS 28.0f
+#define CS_TOP_OFS  36.0f
+#define CS_BOT_OFS -36.0f
 
 static cvar_t* cs_esp        = NULL;
 static cvar_t* cs_aim        = NULL;
@@ -50,6 +50,41 @@ static bool IsEnemyAlive(int i, int me)
     return g_PlayerExtraInfo[i].teamnumber != g_PlayerExtraInfo[me].teamnumber;
 }
 
+// world point -> screen pixels. returns false when the point is behind the camera.
+static bool CS_WorldToScreen(const float *pt, const float *eye, float *sx, float *sy)
+{
+    float va[3];
+    gEngfuncs.GetViewAngles(va);
+
+    float pitch = va[0] * CS_PI / 180.0f;
+    float yaw   = va[1] * CS_PI / 180.0f;
+    float sp = sinf(pitch), cp = cosf(pitch);
+    float sy_ = sinf(yaw),  cy = cosf(yaw);
+
+    float fwd[3]   = { cp * cy, cp * sy_, -sp };
+    float right[3] = { sy_, -cy, 0.0f };
+    float up[3]    = { sp * cy, sp * sy_, cp };
+
+    float d[3] = { pt[0] - eye[0], pt[1] - eye[1], pt[2] - eye[2] };
+
+    float depth = d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2];
+    if (depth < 1.0f) return false;
+
+    float x = d[0] * right[0] + d[1] * right[1] + d[2] * right[2];
+    float y = d[0] * up[0]    + d[1] * up[1]    + d[2] * up[2];
+
+    int W = gHUD.m_scrinfo.iWidth;
+    int H = gHUD.m_scrinfo.iHeight;
+    float fov = (float)gHUD.m_iFOV;
+    if (fov <= 0.0f) fov = 90.0f;
+
+    float focal = ((float)W * 0.5f) / tanf(fov * 0.5f * CS_PI / 180.0f);
+
+    *sx = (float)W * 0.5f + x / depth * focal;
+    *sy = (float)H * 0.5f - y / depth * focal;
+    return true;
+}
+
 static void FillRect(int x0, int y0, int x1, int y1, int r, int g, int b)
 {
     int x = x0 < x1 ? x0 : x1, y = y0 < y1 ? y0 : y1;
@@ -64,7 +99,7 @@ void CS_Esp_Draw(void)
     cl_entity_t* lp = gEngfuncs.GetLocalPlayer();
     if (!lp) return;
 
-    int sw = gHUD.m_scrinfo.iWidth, sh = gHUD.m_scrinfo.iHeight;
+    float eye[3] = { lp->origin[0], lp->origin[1], lp->origin[2] + CS_VIEW_OFS };
     int maxc = gEngfuncs.GetMaxClients();
 
     for (int i = 1; i <= maxc; i++)
@@ -72,18 +107,18 @@ void CS_Esp_Draw(void)
         if (!IsEnemyAlive(i, lp->index)) continue;
         cl_entity_t* e = gEngfuncs.GetEntityByIndex(i);
 
-        float top[3] = { e->origin[0], e->origin[1], e->origin[2] + TOP_OFS };
-        float bot[3] = { e->origin[0], e->origin[1], e->origin[2] + BOT_OFS };
-        float st[3], sb[3];
-        if (gEngfuncs.pfnWorldToScreen(top, st)) continue;
-        if (gEngfuncs.pfnWorldToScreen(bot, sb)) continue;
+        float top[3] = { e->origin[0], e->origin[1], e->origin[2] + CS_TOP_OFS };
+        float bot[3] = { e->origin[0], e->origin[1], e->origin[2] + CS_BOT_OFS };
+        float xt, yt, xb, yb;
+        if (!CS_WorldToScreen(top, eye, &xt, &yt)) continue;
+        if (!CS_WorldToScreen(bot, eye, &xb, &yb)) continue;
 
-        int ty = (int)((1.0f - st[1]) * 0.5f * sh);
-        int by = (int)((1.0f - sb[1]) * 0.5f * sh);
+        int ty = (int)(yt < yb ? yt : yb);
+        int by = (int)(yt < yb ? yb : yt);
         int h  = by - ty;
         if (h <= 0) continue;
         int w  = h / 2;
-        int cx = (int)((st[0] + 1.0f) * 0.5f * sw);
+        int cx = (int)((xt + xb) * 0.5f);
         int x0 = cx - w / 2, x1 = cx + w / 2;
 
         FillRect(x0, ty, x1, ty, 255, 40, 40);
@@ -93,7 +128,7 @@ void CS_Esp_Draw(void)
     }
 }
 
-// ---------- aimbot: called from HUD_CreateMove ----------
+// ---------- aimbot: called from CL_CreateMove (input.cpp) ----------
 void CS_Aim_Move(float frametime, usercmd_t* cmd)
 {
     (void)frametime;
@@ -101,7 +136,7 @@ void CS_Aim_Move(float frametime, usercmd_t* cmd)
     cl_entity_t* lp = gEngfuncs.GetLocalPlayer();
     if (!lp) return;
 
-    float eye[3] = { lp->origin[0], lp->origin[1], lp->origin[2] + VIEW_OFS };
+    float eye[3] = { lp->origin[0], lp->origin[1], lp->origin[2] + CS_VIEW_OFS };
     float va[3];
     gEngfuncs.GetViewAngles(va);
 
@@ -115,13 +150,13 @@ void CS_Aim_Move(float frametime, usercmd_t* cmd)
         if (!IsEnemyAlive(i, lp->index)) continue;
         cl_entity_t* e = gEngfuncs.GetEntityByIndex(i);
 
-        float tgt[3] = { e->origin[0], e->origin[1], e->origin[2] + HEAD_OFS };
+        float tgt[3] = { e->origin[0], e->origin[1], e->origin[2] + CS_HEAD_OFS };
         float dx = tgt[0] - eye[0], dy = tgt[1] - eye[1], dz = tgt[2] - eye[2];
         float dist2d = sqrtf(dx * dx + dy * dy);
         if (dist2d < 1.0f) continue;
 
-        float yaw   = RAD2DEG(atan2f(dy, dx));
-        float pitch = -RAD2DEG(atan2f(dz, dist2d));
+        float yaw   = atan2f(dy, dx) * 180.0f / CS_PI;
+        float pitch = -atan2f(dz, dist2d) * 180.0f / CS_PI;
 
         float dyaw = yaw - va[1];
         while (dyaw >  180.0f) dyaw -= 360.0f;
