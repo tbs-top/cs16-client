@@ -38,9 +38,9 @@ static bool IsEnemy(int i, int me)
 {
     if (i == me) return false;
     cl_entity_t* e = gEngfuncs.GetEntityByIndex(i);
-    if (!e || !e->player || e->curstate.health <= 0) return false;
+    if (!e || !e->player) return false;
     
-    // BYPASS PVS: Removed the SOLID_NOT check so enemies don't disappear behind boxes
+    // BYPASS PVS: Removed the SOLID_NOT and health checks so enemies stay visible
     return g_PlayerExtraInfo[i].teamnumber != g_PlayerExtraInfo[me].teamnumber;
 }
 
