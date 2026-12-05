@@ -40,14 +40,14 @@ static bool IsEnemy(int i, int me)
     cl_entity_t* e = gEngfuncs.GetEntityByIndex(i);
     if (!e || !e->player) return false;
     
-    // BYPASS PVS: Removed the SOLID_NOT and health checks so enemies stay visible
+    // BYPASS PVS: Removed the SOLID_NOT check so enemies stay visible through boxes
     return g_PlayerExtraInfo[i].teamnumber != g_PlayerExtraInfo[me].teamnumber;
 }
 
 static bool CS_WorldToScreen(const float *pt, float *sx, float *sy)
 {
     float vieworg[3], va[3];
-    gEngfuncs.GetViewOrg(vieworg);
+    gEngfuncs.GetViewOrigin(vieworg); // FIXED: GetViewOrigin instead of GetViewOrg
     gEngfuncs.GetViewAngles(va);
 
     float pitch = va[0] * CS_PI / 180.0f;
@@ -97,10 +97,12 @@ void CS_Esp_Draw(void)
         if (!IsEnemy(i, lp->index)) continue;
         cl_entity_t* e = gEngfuncs.GetEntityByIndex(i);
 
-        float minZ = -36.0f, maxZ = 36.0f;
-        if (e->curstate.maxs[2] != 0.0f) {
-            minZ = e->curstate.mins[2];
-            maxZ = e->curstate.maxs[2];
+        // FIXED: Use usehull instead of curstate.maxs
+        float maxZ = 36.0f;
+        float minZ = -36.0f;
+        if (e->curstate.usehull == 1) { // 1 means crouching
+            maxZ = 18.0f;
+            minZ = -18.0f;
         }
 
         float top[3] = { e->origin[0], e->origin[1], e->origin[2] + maxZ };
@@ -133,7 +135,7 @@ void CS_Aim_Move(float frametime, usercmd_t* cmd)
     if (!lp) return;
 
     float vieworg[3], va[3];
-    gEngfuncs.GetViewOrg(vieworg);
+    gEngfuncs.GetViewOrigin(vieworg); // FIXED: GetViewOrigin instead of GetViewOrg
     gEngfuncs.GetViewAngles(va);
 
     float bestFov = cs_aim_fov->value;
@@ -168,7 +170,7 @@ void CS_Aim_Move(float frametime, usercmd_t* cmd)
     float newYaw   = va[1] + (bestYaw - va[1]) / smooth;
     float newPitch = va[0] + (bestPitch - va[0]) / smooth;
 
-    // SILENT AIM: Modifies the packet sent to the server. Screen stays still.
+    // SILENT AIM
     cmd->viewangles[0] = newPitch;
     cmd->viewangles[1] = newYaw;
     cmd->viewangles[2] = 0.0f;
