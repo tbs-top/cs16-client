@@ -1,7 +1,7 @@
 // cs_cheat.cpp - client-side esp + aimbot for xash3d-fwgs cs16 cl_dll
-// projection is done locally (no pfnWorldToScreen in this sdk):
-// view basis from viewangles (quake convention, pitch down = positive),
-// horizontal fov from gHUD.m_iFOV, square pixels.
+// projection is done locally (no pfnWorldToScreen in this sdk).
+// aim checks several heights per enemy and picks the closest to the crosshair,
+// so the effective hit area is much bigger than one point.
 #include "hud.h"
 #include "cl_util.h"
 #include "cvardef.h"
@@ -15,17 +15,18 @@
 extern cl_enginefunc_t gEngfuncs;
 extern extra_player_info_t g_PlayerExtraInfo[MAX_PLAYERS + 1];
 
-#define CS_PI      3.14159265f
+#define CS_PI       3.14159265f
 #define CS_VIEW_OFS 17.0f
-#define CS_HEAD_OFS 28.0f
 #define CS_TOP_OFS  36.0f
 #define CS_BOT_OFS -36.0f
 
 static cvar_t* cs_esp        = NULL;
 static cvar_t* cs_aim        = NULL;
-static cvar_t* cs_aim_fov    = NULL;
-static cvar_t* cs_aim_smooth = NULL;
-static cvar_t* cs_aim_shoot  = NULL;
+static cvar_t* cs_aim_fov    = NULL;   // degrees of allowed angle from crosshair
+static cvar_t* cs_aim_smooth = NULL;   // 1 = snap, higher = slower
+static cvar_t* cs_aim_shoot  = NULL;   // 1 = auto fire when on target
+static cvar_t* cs_aim_hit    = NULL;   // degrees: fire when closer than this
+static cvar_t* cs_aim_height = NULL;   // aim height above origin (chest ~10, head ~26)
 static bool    g_aimHeld     = false;
 
 static void CmdAimDown(void) { g_aimHeld = true;  }
@@ -33,11 +34,13 @@ static void CmdAimUp(void)   { g_aimHeld = false; }
 
 void CS_Cheat_Init(void)
 {
-    cs_esp        = gEngfuncs.pfnRegisterVariable("cs_esp",        "1", FCVAR_CLIENTDLL);
-    cs_aim        = gEngfuncs.pfnRegisterVariable("cs_aim",        "1", FCVAR_CLIENTDLL);
-    cs_aim_fov    = gEngfuncs.pfnRegisterVariable("cs_aim_fov",    "6", FCVAR_CLIENTDLL);
-    cs_aim_smooth = gEngfuncs.pfnRegisterVariable("cs_aim_smooth", "3", FCVAR_CLIENTDLL);
-    cs_aim_shoot  = gEngfuncs.pfnRegisterVariable("cs_aim_shoot",  "0", FCVAR_CLIENTDLL);
+    cs_esp        = gEngfuncs.pfnRegisterVariable("cs_esp",        "1",  FCVAR_CLIENTDLL);
+    cs_aim        = gEngfuncs.pfnRegisterVariable("cs_aim",        "1",  FCVAR_CLIENTDLL);
+    cs_aim_fov    = gEngfuncs.pfnRegisterVariable("cs_aim_fov",    "25", FCVAR_CLIENTDLL);
+    cs_aim_smooth = gEngfuncs.pfnRegisterVariable("cs_aim_smooth", "1",  FCVAR_CLIENTDLL);
+    cs_aim_shoot  = gEngfuncs.pfnRegisterVariable("cs_aim_shoot",  "1",  FCVAR_CLIENTDLL);
+    cs_aim_hit    = gEngfuncs.pfnRegisterVariable("cs_aim_hit",    "4",  FCVAR_CLIENTDLL);
+    cs_aim_height = gEngfuncs.pfnRegisterVariable("cs_aim_height", "18", FCVAR_CLIENTDLL);
     gEngfuncs.pfnAddCommand("+cs_aim", CmdAimDown);
     gEngfuncs.pfnAddCommand("-cs_aim", CmdAimUp);
 }
@@ -59,11 +62,11 @@ static bool CS_WorldToScreen(const float *pt, const float *eye, float *sx, float
     float pitch = va[0] * CS_PI / 180.0f;
     float yaw   = va[1] * CS_PI / 180.0f;
     float sp = sinf(pitch), cp = cosf(pitch);
-    float sy_ = sinf(yaw),  cy = cosf(yaw);
+    float sn = sinf(yaw),   cs = cosf(yaw);
 
-    float fwd[3]   = { cp * cy, cp * sy_, -sp };
-    float right[3] = { sy_, -cy, 0.0f };
-    float up[3]    = { sp * cy, sp * sy_, cp };
+    float fwd[3]   = { cp * cs, cp * sn, -sp };
+    float right[3] = { sn, -cs, 0.0f };
+    float up[3]    = { sp * cs, sp * sn, cp };
 
     float d[3] = { pt[0] - eye[0], pt[1] - eye[1], pt[2] - eye[2] };
 
@@ -140,31 +143,48 @@ void CS_Aim_Move(float frametime, usercmd_t* cmd)
     float va[3];
     gEngfuncs.GetViewAngles(va);
 
-    float bestFov = cs_aim_fov->value;
-    float bestYaw = 0, bestPitch = 0;
-    bool  found   = false;
-    int   maxc    = gEngfuncs.GetMaxClients();
+    // several heights per enemy: feet-ish, chest, head. the best one wins.
+    static const float heights[3] = { -8.0f, 0.0f, 0.0f };
+    float baseH = cs_aim_height->value;
+    float hset[3] = { baseH - 14.0f, baseH, baseH + 10.0f };
+    (void)heights;
+
+    float bestFov   = cs_aim_fov->value;
+    float bestYaw   = 0, bestPitch = 0;
+    bool  found     = false;
+    int   maxc      = gEngfuncs.GetMaxClients();
 
     for (int i = 1; i <= maxc; i++)
     {
         if (!IsEnemyAlive(i, lp->index)) continue;
         cl_entity_t* e = gEngfuncs.GetEntityByIndex(i);
 
-        float tgt[3] = { e->origin[0], e->origin[1], e->origin[2] + CS_HEAD_OFS };
-        float dx = tgt[0] - eye[0], dy = tgt[1] - eye[1], dz = tgt[2] - eye[2];
-        float dist2d = sqrtf(dx * dx + dy * dy);
-        if (dist2d < 1.0f) continue;
+        for (int k = 0; k < 3; k++)
+        {
+            float tz = e->origin[2] + hset[k];
+            float dx = e->origin[0] - eye[0];
+            float dy = e->origin[1] - eye[1];
+            float dz = tz - eye[2];
+            float dist2d = sqrtf(dx * dx + dy * dy);
+            if (dist2d < 1.0f) continue;
 
-        float yaw   = atan2f(dy, dx) * 180.0f / CS_PI;
-        float pitch = -atan2f(dz, dist2d) * 180.0f / CS_PI;
+            float yaw   = atan2f(dy, dx) * 180.0f / CS_PI;
+            float pitch = -atan2f(dz, dist2d) * 180.0f / CS_PI;
 
-        float dyaw = yaw - va[1];
-        while (dyaw >  180.0f) dyaw -= 360.0f;
-        while (dyaw < -180.0f) dyaw += 360.0f;
-        float dpitch = pitch - va[0];
-        float fov = sqrtf(dyaw * dyaw + dpitch * dpitch);
+            float dyaw = yaw - va[1];
+            while (dyaw >  180.0f) dyaw -= 360.0f;
+            while (dyaw < -180.0f) dyaw += 360.0f;
+            float dpitch = pitch - va[0];
+            float fov = sqrtf(dyaw * dyaw + dpitch * dpitch);
 
-        if (fov < bestFov) { bestFov = fov; bestYaw = yaw; bestPitch = pitch; found = true; }
+            if (fov < bestFov)
+            {
+                bestFov = fov;
+                bestYaw = yaw;
+                bestPitch = pitch;
+                found = true;
+            }
+        }
     }
     if (!found) return;
 
@@ -180,6 +200,6 @@ void CS_Aim_Move(float frametime, usercmd_t* cmd)
     cmd->viewangles[2] = 0.0f;
     gEngfuncs.SetViewAngles(na);
 
-    if (cs_aim_shoot && cs_aim_shoot->value && bestFov < 2.0f)
+    if (cs_aim_shoot && cs_aim_shoot->value && bestFov < cs_aim_hit->value)
         cmd->buttons |= IN_ATTACK;
 }
