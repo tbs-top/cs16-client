@@ -30,6 +30,8 @@
 extern int g_weaponselect;
 extern cl_enginefunc_t gEngfuncs;
 
+void CS_Aim_Move(float frametime, usercmd_t* cmd); // <--- ADD THIS LINE
+
 // Defined in pm_math.c
 float anglemod( float a );
 
@@ -761,7 +763,7 @@ void DLLEXPORT CL_CreateMove ( float frametime, struct usercmd_s *cmd, int activ
 		VectorCopy( viewangles, cmd->viewangles );
 		VectorCopy( viewangles, oldangles );
 	}
-
+    CS_Aim_Move( frametime, cmd );
 }
 
 /*
