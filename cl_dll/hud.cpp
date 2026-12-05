@@ -22,9 +22,12 @@
 
 #include "hud.h"
 #include "cl_util.h"
+#include "usercmd.h"
+
 void CS_Esp_Draw(void);
 void CS_Cheat_Init(void);
 void CS_Aim_Move(float frametime, usercmd_t* cmd);
+
 #include <string.h>
 #include <stdio.h>
 #include <assert.h>
