@@ -8,6 +8,8 @@
 #include <math.h>
 #include <stdlib.h>
 
+// The actual camera origin in this engine
+extern vec3_t v_origin; 
 extern cl_enginefunc_t gEngfuncs;
 extern extra_player_info_t g_PlayerExtraInfo[MAX_PLAYERS + 1];
 
@@ -40,14 +42,16 @@ static bool IsEnemy(int i, int me)
     cl_entity_t* e = gEngfuncs.GetEntityByIndex(i);
     if (!e || !e->player) return false;
     
-    // BYPASS PVS: Removed the SOLID_NOT check so enemies stay visible through boxes
+    // Skip dead players
+    if (g_PlayerExtraInfo[i].dead) return false;
+
+    // BYPASS PVS: Removed the SOLID_NOT check so enemies stay visible through walls
     return g_PlayerExtraInfo[i].teamnumber != g_PlayerExtraInfo[me].teamnumber;
 }
 
 static bool CS_WorldToScreen(const float *pt, float *sx, float *sy)
 {
-    float vieworg[3], va[3];
-    gEngfuncs.GetViewOrigin(vieworg); // FIXED: GetViewOrigin instead of GetViewOrg
+    float va[3];
     gEngfuncs.GetViewAngles(va);
 
     float pitch = va[0] * CS_PI / 180.0f;
@@ -59,7 +63,8 @@ static bool CS_WorldToScreen(const float *pt, float *sx, float *sy)
     float right[3] = { sy_, -cy, 0.0f };
     float up[3]    = { sp * cy, sp * sy_, cp };
 
-    float d[3] = { pt[0] - vieworg[0], pt[1] - vieworg[1], pt[2] - vieworg[2] };
+    // FIXED: Using v_origin for the camera position
+    float d[3] = { pt[0] - v_origin[0], pt[1] - v_origin[1], pt[2] - v_origin[2] };
     float depth = d[0] * fwd[0] + d[1] * fwd[1] + d[2] * fwd[2];
     
     if (depth < 1.0f) return false;
@@ -97,7 +102,7 @@ void CS_Esp_Draw(void)
         if (!IsEnemy(i, lp->index)) continue;
         cl_entity_t* e = gEngfuncs.GetEntityByIndex(i);
 
-        // FIXED: Use usehull instead of curstate.maxs
+        // Adjust height for crouching
         float maxZ = 36.0f;
         float minZ = -36.0f;
         if (e->curstate.usehull == 1) { // 1 means crouching
@@ -134,8 +139,7 @@ void CS_Aim_Move(float frametime, usercmd_t* cmd)
     cl_entity_t* lp = gEngfuncs.GetLocalPlayer();
     if (!lp) return;
 
-    float vieworg[3], va[3];
-    gEngfuncs.GetViewOrigin(vieworg); // FIXED: GetViewOrigin instead of GetViewOrg
+    float va[3];
     gEngfuncs.GetViewAngles(va);
 
     float bestFov = cs_aim_fov->value;
@@ -148,8 +152,13 @@ void CS_Aim_Move(float frametime, usercmd_t* cmd)
         if (!IsEnemy(i, lp->index)) continue;
         cl_entity_t* e = gEngfuncs.GetEntityByIndex(i);
 
-        float tgt[3] = { e->origin[0], e->origin[1], e->origin[2] + 18.0f };
-        float dx = tgt[0] - vieworg[0], dy = tgt[1] - vieworg[1], dz = tgt[2] - vieworg[2];
+        // Aim at head (or lower if crouching)
+        float heightOffset = 28.0f; 
+        if (e->curstate.usehull == 1) heightOffset = 12.0f;
+
+        float tgt[3] = { e->origin[0], e->origin[1], e->origin[2] + heightOffset };
+        // FIXED: Using v_origin for the camera position
+        float dx = tgt[0] - v_origin[0], dy = tgt[1] - v_origin[1], dz = tgt[2] - v_origin[2];
         float dist2d = sqrtf(dx * dx + dy * dy);
         if (dist2d < 1.0f) continue;
 
@@ -170,7 +179,7 @@ void CS_Aim_Move(float frametime, usercmd_t* cmd)
     float newYaw   = va[1] + (bestYaw - va[1]) / smooth;
     float newPitch = va[0] + (bestPitch - va[0]) / smooth;
 
-    // SILENT AIM
+    // SILENT AIM: Server sees this, your screen doesn't move.
     cmd->viewangles[0] = newPitch;
     cmd->viewangles[1] = newYaw;
     cmd->viewangles[2] = 0.0f;
