@@ -1,4 +1,4 @@
-// cs_cheat.cpp - God Tier: True GoldSrc Hitscan + Toggleable Head/Torso + 3D FOV
+// cs_cheat.cpp - Absolute Final: Cvar Resurrection + True Hitscan + 3D FOV + Toggle
 #include "hud.h"
 #include "cl_util.h"
 #include "cvardef.h"
@@ -22,19 +22,31 @@ static cvar_t* cs_aim_fov    = NULL;
 static cvar_t* cs_aim_smooth = NULL;
 static cvar_t* cs_aim_shoot  = NULL;
 static cvar_t* cs_aim_bone   = NULL; 
+static cvar_t* cs_aim_always = NULL; // 1 = Always active, 0 = Hold +cs_aim
 static bool    g_aimHeld     = false;
 
 static void CmdAimDown(void) { g_aimHeld = true;  }
 static void CmdAimUp(void)   { g_aimHeld = false; }
 
+// Fallback to pfnGetCvarPointer if autoexec.cfg already created the cvar
+static cvar_t* safe_get_cvar(const char* name, const char* defVal) {
+    cvar_t* cv = gEngfuncs.pfnRegisterVariable(name, defVal, FCVAR_CLIENTDLL);
+    if (!cv) {
+        cv = gEngfuncs.pfnGetCvarPointer(name);
+    }
+    return cv;
+}
+
 void CS_Cheat_Init(void)
 {
-    cs_esp        = gEngfuncs.pfnRegisterVariable("cs_esp",        "1", FCVAR_CLIENTDLL);
-    cs_aim        = gEngfuncs.pfnRegisterVariable("cs_aim",        "1", FCVAR_CLIENTDLL);
-    cs_aim_fov    = gEngfuncs.pfnRegisterVariable("cs_aim_fov",    "20", FCVAR_CLIENTDLL);
-    cs_aim_smooth = gEngfuncs.pfnRegisterVariable("cs_aim_smooth", "2", FCVAR_CLIENTDLL);
-    cs_aim_shoot  = gEngfuncs.pfnRegisterVariable("cs_aim_shoot",  "1", FCVAR_CLIENTDLL);
-    cs_aim_bone   = gEngfuncs.pfnRegisterVariable("cs_aim_bone",   "0", FCVAR_CLIENTDLL);
+    cs_esp        = safe_get_cvar("cs_esp",        "1");
+    cs_aim        = safe_get_cvar("cs_aim",        "1");
+    cs_aim_fov    = safe_get_cvar("cs_aim_fov",    "20");
+    cs_aim_smooth = safe_get_cvar("cs_aim_smooth", "2");
+    cs_aim_shoot  = safe_get_cvar("cs_aim_shoot",  "1");
+    cs_aim_bone   = safe_get_cvar("cs_aim_bone",   "0");
+    cs_aim_always = safe_get_cvar("cs_aim_always", "0");
+    
     gEngfuncs.pfnAddCommand("+cs_aim", CmdAimDown);
     gEngfuncs.pfnAddCommand("-cs_aim", CmdAimUp);
 }
@@ -46,16 +58,18 @@ static bool IsEnemy(int i, int me)
     if (!e || !e->player) return false;
     
     if (!e->model) return false; 
-    if (e->curstate.health <= 0) return false; 
-    if (e->curstate.solid == SOLID_NOT) return false; 
-    if (e->curstate.effects & EF_NODRAW) return false; // Prevents ghost boxes on invisible entities
+    
+    // Use PlayerExtraInfo for health (curstate.health is unreliable for remote players)
+    if (g_PlayerExtraInfo[i].health <= 0) return false; 
     if (g_PlayerExtraInfo[i].dead) return false; 
+    
+    if (e->curstate.solid == SOLID_NOT) return false;
     
     int myTeam = g_PlayerExtraInfo[me].teamnumber;
     int hisTeam = g_PlayerExtraInfo[i].teamnumber;
     
-    // Spectators/unassigned shouldn't be targeted or trigger aimbot
-    if (myTeam == 0 || hisTeam == 0) return false; 
+    // Allow public servers/deathmatch (if team is 0, treat as enemy)
+    if (myTeam == 0 || hisTeam == 0) return true; 
     
     return hisTeam != myTeam;
 }
@@ -199,7 +213,16 @@ void CS_Esp_Draw(void)
 void CS_Aim_Move(float frametime, usercmd_t* cmd)
 {
     (void)frametime;
-    if (!cs_aim || cs_aim->value < 1.0f || !g_aimHeld) return;
+    if (!cs_aim || cs_aim->value < 1.0f) return;
+    
+    bool aimActive = false;
+    if (cs_aim_always && cs_aim_always->value >= 1.0f) {
+        aimActive = true;
+    } else if (g_aimHeld) {
+        aimActive = true;
+    }
+    if (!aimActive) return;
+
     cl_entity_t* lp = gEngfuncs.GetLocalPlayer();
     if (!lp) return;
 
@@ -211,7 +234,6 @@ void CS_Aim_Move(float frametime, usercmd_t* cmd)
     bool  found = false;
     int   maxc = gEngfuncs.GetMaxClients();
 
-    // Pre-calculate local view vector for true 3D FOV dot product
     float va[3];
     gEngfuncs.GetViewAngles(va);
     float vPitch = DEG2RAD(va[0]);
@@ -237,7 +259,6 @@ void CS_Aim_Move(float frametime, usercmd_t* cmd)
         float dist3d = sqrtf(dx*dx + dy*dy + dz*dz);
         if (dist3d < 1.0f) continue;
 
-        // True 3D FOV calculation via dot product
         float tDir[3] = { dx/dist3d, dy/dist3d, dz/dist3d };
         float dot = vDir[0]*tDir[0] + vDir[1]*tDir[1] + vDir[2]*tDir[2];
         if (dot > 1.0f) dot = 1.0f;
@@ -265,8 +286,6 @@ void CS_Aim_Move(float frametime, usercmd_t* cmd)
 
     if (newPitch > 89.0f) newPitch = 89.0f;
     if (newPitch < -89.0f) newPitch = -89.0f;
-    
-    // Normalize yaw to prevent packet rejection at the 180/-180 boundary
     newYaw = NormAngle(newYaw);
 
     cmd->viewangles[0] = newPitch;
