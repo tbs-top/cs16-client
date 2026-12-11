@@ -1,12 +1,17 @@
-// cs_cheat.cpp - Stone-Read Build: verified fields only, silent aim, dynamic bbox ESP
-// Verified against cs16-client common/entity_state.h + common/cl_entity.h:
-//   entity_state_s HAS: mins, maxs, health, solid, movetype, usehull, velocity
-//   entity_state_s LACKS: view_ofs (that field is in clientdata_s, unreachable here)
+// cs_cheat.cpp - Stone-Read Build V23: curstate.health removed, ExtraInfo only, silent aim packet-only
+// Verified against FWGS/cs16-client common/entity_state.h + cl_dll/hud.h:
+//   entity_state_s HAS: mins, maxs, health, solid, movetype, usehull, velocity, team
+//   entity_state_s.health is ALWAYS 0 for remote players on this client stack — NEVER use it
 //   cl_entity_s   HAS: index, player, baseline, prevstate, curstate, origin, angles, model
 //   cl_entity_s   LACKS: mins, maxs, view_ofs
+//   g_PlayerExtraInfo[i].health / .dead / .teamnumber is the authoritative live state
+// Eye origin: usehull-keyed PM_VEC_VIEW (17 stand / 12 duck)
+// Hitbox:     verified offsets for aimbot; dynamic bbox fallback for ESP
+// Velocity prediction: REMOVED (sv_unlag rewinds hitboxes)
+// Ghost boxes: model + ExtraInfo health + ExtraInfo dead + solid/movetype
 // Hooks: CS_Cheat_Init() -> hud.cpp CHud::Init()
 //        CS_Esp_Draw()   -> hud_redraw.cpp CHud::Redraw()
-//        CS_Aim_Move()   -> input.cpp CL_CreateMove()
+//        CS_Aim_Move()   -> input.cpp CL_CreateMove()  (must be called AFTER native cmd fill)
 
 #include "hud.h"
 #include "cl_util.h"
@@ -25,19 +30,19 @@ extern extra_player_info_t g_PlayerExtraInfo[MAX_PLAYERS + 1];
 #define DEG2RAD(x) ((x) * CS_PI / 180.0f)
 #define RAD2DEG(x) ((x) * 180.0f / CS_PI)
 
-// PM_VEC_VIEW for this build: server traces bullets from origin + 17 stand / 12 duck
+// PM_VEC_VIEW for this repo: server traces bullets from origin + 17 stand / 12 duck
 #define EYE_STAND   17.0f
 #define EYE_DUCK    12.0f
-// Verified hitbox centers relative to entity origin
+// Verified hitbox centers relative to entity origin (usehull-keyed)
 #define HEAD_STAND  25.0f
 #define HEAD_DUCK   16.0f
 #define TORSO_STAND 16.0f
 #define TORSO_DUCK   8.0f
 // Hull bounds fallback if the server bbox arrives unfilled
-#define ESP_TOP_STAND  36.0f
-#define ESP_BOT_STAND -36.0f
-#define ESP_TOP_DUCK   18.0f
-#define ESP_BOT_DUCK  -18.0f
+#define ESP_TOP_STAND   36.0f
+#define ESP_BOT_STAND  -36.0f
+#define ESP_TOP_DUCK    18.0f
+#define ESP_BOT_DUCK   -18.0f
 
 static cvar_t *cs_esp        = NULL;
 static cvar_t *cs_aim        = NULL;
@@ -63,29 +68,30 @@ void CS_Cheat_Init(void)
     gEngfuncs.pfnAddCommand("-cs_aim", CmdAimUp);
 }
 
-// 4-layer ghost shield. Every field here is verified present in entity_state_s.
-static bool IsEnemy(int i, int me)
+// Alive check uses ONLY g_PlayerExtraInfo. curstate.health is zero for remotes.
+static bool IsAliveEnemy(int i, int me)
 {
     if (i == me || i < 1 || i > gEngfuncs.GetMaxClients()) return false;
 
     cl_entity_t *e = gEngfuncs.GetEntityByIndex(i);
     if (!e || !e->player) return false;
 
-    // Layer 1: no model = disconnected or spectator slot
+    // Layer 1: no model = disconnected / spectator slot / not spawned
     if (!e->model) return false;
 
-    // Layer 2: live server health (entity_state_s.health, per-frame)
-    if (e->curstate.health <= 0) return false;
+    // Layer 2: authoritative health from ScoreInfo / Health messages
+    if (g_PlayerExtraInfo[i].health <= 0) return false;
 
     // Layer 3: server-confirmed dead flag
     if (g_PlayerExtraInfo[i].dead) return false;
 
-    // Layer 4: removed from world / dormant
-    if (e->curstate.solid == SOLID_NOT && e->curstate.movetype == MOVETYPE_NONE) return false;
+    // Layer 4: fully removed from world
+    if (e->curstate.solid == 0 && e->curstate.movetype == 0) return false;
 
     int myTeam  = g_PlayerExtraInfo[me].teamnumber;
     int hisTeam = g_PlayerExtraInfo[i].teamnumber;
 
+    // team 0 = unassigned / free-for-all style
     if (myTeam == 0 || hisTeam == 0) return true;
     return hisTeam != myTeam;
 }
@@ -177,13 +183,12 @@ void CS_Esp_Draw(void)
 
     for (int i = 1; i <= maxc; i++)
     {
-        if (!IsEnemy(i, lp->index)) continue;
+        if (!IsAliveEnemy(i, lp->index)) continue;
 
         cl_entity_t *e = gEngfuncs.GetEntityByIndex(i);
         if (!e) continue;
 
-        // Dynamic server bbox (entity_state_s.mins/maxs -- verified present).
-        // Adapts to crouch, water, ladder automatically. Fallback = pm_shared hulls.
+        // Dynamic server bbox when present; otherwise verified hull constants.
         bool duck  = (e->curstate.usehull == 1);
         float topZ = (e->curstate.maxs[2] >  1.0f) ? e->curstate.maxs[2] : (duck ? ESP_TOP_DUCK  : ESP_TOP_STAND);
         float botZ = (e->curstate.mins[2] < -1.0f) ? e->curstate.mins[2] : (duck ? ESP_BOT_DUCK  : ESP_BOT_STAND);
@@ -205,14 +210,16 @@ void CS_Esp_Draw(void)
         int scrL = cx - boxW/2;
         int scrR = cx + boxW/2;
 
-        float dx=e->origin[0]-v_origin[0], dy=e->origin[1]-v_origin[1], dz=e->origin[2]-v_origin[2];
+        float dx=e->origin[0]-v_origin[0], dy=e->origin[1]-v_origin[1],
+              dz=e->origin[2]-v_origin[2];
         float dist = sqrtf(dx*dx+dy*dy+dz*dz);
         int   eg   = (dist > 600.0f) ? 110 : 40;
 
         DrawBracketBox(scrL, scrTop, scrR, scrBot, 255, eg, 40, 220);
 
         int hp = g_PlayerExtraInfo[i].health;
-        if (hp<0) hp=0; if (hp>100) hp=100;
+        if (hp < 0) hp = 0;
+        if (hp > 100) hp = 100;
 
         int barX = IClamp(scrL-5, 0, W-1);
         if (barX > 0)
@@ -230,21 +237,25 @@ void CS_Esp_Draw(void)
 void CS_Aim_Move(float frametime, usercmd_t *cmd)
 {
     (void)frametime;
-    if (!cs_aim || cs_aim->value < 1.0f || !g_aimHeld) return;
+    if (!cs_aim || cs_aim->value < 1.0f || !g_aimHeld || !cmd) return;
 
     cl_entity_t *lp = gEngfuncs.GetLocalPlayer();
     if (!lp) return;
-    if (g_PlayerExtraInfo[lp->index].dead) return;
+    if (g_PlayerExtraInfo[lp->index].dead || g_PlayerExtraInfo[lp->index].health <= 0) return;
 
-    // Eye origin: server PM_VEC_VIEW truth, keyed on usehull. No bob, no missing fields.
+    // Eye origin matches server bullet trace start (PM_VEC_VIEW)
     bool lduck = (lp->curstate.usehull == 1);
     float eye[3];
     eye[0] = lp->origin[0];
     eye[1] = lp->origin[1];
     eye[2] = lp->origin[2] + (lduck ? EYE_DUCK : EYE_STAND);
 
+    // Use the angles that are already about to be sent (cmd), not GetViewAngles,
+    // so we stay consistent with whatever CL_CreateMove already wrote.
     float va[3];
-    gEngfuncs.GetViewAngles(va);
+    va[0] = cmd->viewangles[0];
+    va[1] = cmd->viewangles[1];
+    va[2] = cmd->viewangles[2];
 
     float maxFov = cs_aim_fov ? cs_aim_fov->value : 15.0f;
     if (maxFov <= 0.0f) maxFov = 15.0f;
@@ -258,12 +269,11 @@ void CS_Aim_Move(float frametime, usercmd_t *cmd)
 
     for (int i = 1; i <= maxc; i++)
     {
-        if (!IsEnemy(i, lp->index)) continue;
+        if (!IsAliveEnemy(i, lp->index)) continue;
 
         cl_entity_t *e = gEngfuncs.GetEntityByIndex(i);
         if (!e) continue;
 
-        // Verified hitbox centers, stance keyed on usehull (server-authoritative)
         bool duck = (e->curstate.usehull == 1);
         float aimZ;
         if (cs_aim_bone && cs_aim_bone->value >= 1.0f)
@@ -273,7 +283,6 @@ void CS_Aim_Move(float frametime, usercmd_t *cmd)
 
         float tgt[3] = { e->origin[0], e->origin[1], e->origin[2] + aimZ };
 
-        // No velocity prediction: sv_unlag rewinds hitboxes to the fired frame
         float dx = tgt[0]-eye[0], dy = tgt[1]-eye[1], dz = tgt[2]-eye[2];
         float dist3d = sqrtf(dx*dx + dy*dy + dz*dz);
         if (dist3d < 1.0f) continue;
@@ -313,16 +322,17 @@ void CS_Aim_Move(float frametime, usercmd_t *cmd)
     if (newPitch < -89.0f) newPitch = -89.0f;
     newYaw = NormAngle(newYaw);
 
-    // Silent aim: packet only. No SetViewAngles. Screen stays put, server obeys.
+    // Silent aim: write packet angles only. Never call SetViewAngles.
+    // Screen stays on original view; server receives aimed angles.
     cmd->viewangles[0] = newPitch;
     cmd->viewangles[1] = newYaw;
     cmd->viewangles[2] = 0.0f;
 
-    // Distance-scaled fire threshold
+    // Fire when already close enough to the bone
     float fireThresh = 3.5f;
     if (bestDist < 200.0f) fireThresh = 6.0f;
     if (bestDist > 800.0f) fireThresh = 2.0f;
 
-    if (cs_aim_shoot && cs_aim_shoot->value && bestFov < fireThresh)
+    if (cs_aim_shoot && cs_aim_shoot->value >= 1.0f && bestFov < fireThresh)
         cmd->buttons |= IN_ATTACK;
 }
